@@ -1,22 +1,24 @@
 import { Hono } from "hono";
-import { Redis } from "@upstash/redis";
 import { Ratelimit } from "@upstash/ratelimit";
 import { nanoid } from "nanoid";
+import { createStorageAdapter, UpstashAdapter } from "../src/storage/index.js";
 
-const redis = new Redis({
-  url: process.env.UPSTASH_REDIS_REST_URL!,
-  token: process.env.UPSTASH_REDIS_REST_TOKEN!,
-});
+const { adapter: storage, provider } = createStorageAdapter();
 
-const ratelimit = new Ratelimit({
-  redis,
-  limiter: Ratelimit.slidingWindow(60, "1 m"),
-});
+// Rate limiting only available with Upstash (requires their Redis client)
+const ratelimit =
+  provider === "upstash" && storage instanceof UpstashAdapter
+    ? new Ratelimit({
+      redis: storage.client,
+      limiter: Ratelimit.slidingWindow(60, "1 m"),
+    })
+    : null;
 
 const app = new Hono().basePath("/api");
 
 // Rate limit middleware
 app.use(async (c, next) => {
+  if (!ratelimit) return next(); // Skip if not available (standard Redis)
   const ip = c.req.header("x-forwarded-for")?.split(",")[0] || "anonymous";
   const { success, remaining } = await ratelimit.limit(ip);
   c.header("X-RateLimit-Remaining", remaining.toString());
@@ -43,13 +45,12 @@ app.all("/get/:id?", async (c) => {
   if (!id) {
     return c.json({ error: "Missing id parameter" }, 400);
   }
-  const summary = await redis.get(id);
+  const summary = await storage.get(id);
   if (!summary) {
     return c.json({ error: "Summary not found" }, 404);
   }
-  // Upstash auto-parses JSON, so stringify if we got an object back
-  const summaryStr = typeof summary === "string" ? summary : JSON.stringify(summary);
-  return c.json({ summary: summaryStr });
+  // Storage adapter normalizes to string
+  return c.json({ summary });
 });
 
 app.post("/set", async (c) => {
@@ -61,7 +62,7 @@ app.post("/set", async (c) => {
   }
   const ttlMins = body.ttlMins || 1440; // 24 hours
   const id = nanoid();
-  await redis.set(id, summary, { ex: ttlMins * 60 });
+  await storage.set(id, summary, ttlMins * 60);
   return c.json({ id, message: "Data received" });
 });
 
