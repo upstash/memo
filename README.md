@@ -98,12 +98,21 @@ The repo includes both the MCP server and the API. To self-host:
 
 ### 1. Set up environment
 
-Create a `.env` file with your Upstash Redis credentials:
+Create a `.env` file with your Redis configuration. Choose one option:
 
+**Option A: Upstash / Vercel KV** (default)
 ```
 UPSTASH_REDIS_REST_URL=your-redis-url
 UPSTASH_REDIS_REST_TOKEN=your-redis-token
 ```
+
+**Option B: Standard Redis** (self-hosted, DragonflyDB, KeyDB, Valkey, etc.)
+```
+REDIS_URL=redis://localhost:6379
+# For TLS: REDIS_URL=rediss://user:password@host:6379
+```
+
+Both options include rate limiting (60 requests/minute per IP).
 
 ### 2. Run locally
 

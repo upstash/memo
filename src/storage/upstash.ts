@@ -21,7 +21,7 @@ export class UpstashAdapter implements StorageAdapter {
     }
 
     async set(key: string, value: string, ttlSeconds?: number): Promise<void> {
-        if (ttlSeconds) {
+        if (ttlSeconds !== undefined && ttlSeconds > 0) {
             await this.client.set(key, value, { ex: ttlSeconds });
         } else {
             await this.client.set(key, value);
@@ -30,5 +30,14 @@ export class UpstashAdapter implements StorageAdapter {
 
     async disconnect(): Promise<void> {
         // Upstash uses HTTP, no persistent connection to close
+    }
+
+    async ping(): Promise<boolean> {
+        try {
+            const result = await this.client.ping();
+            return result === 'PONG';
+        } catch {
+            return false;
+        }
     }
 }

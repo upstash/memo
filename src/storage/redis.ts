@@ -6,10 +6,18 @@ import type { StorageAdapter } from "./types.js";
  * Compatible with: Redis, DragonflyDB, KeyDB, Valkey, and any Redis-compatible service
  */
 export class RedisAdapter implements StorageAdapter {
-    private client: Redis;
+    /** Exposed for rate limiting compatibility */
+    public readonly client: Redis;
 
     constructor(url: string) {
-        this.client = new Redis(url);
+        this.client = new Redis(url, {
+            maxRetriesPerRequest: 3,
+            lazyConnect: false,  // Connect immediately but handle errors
+        });
+
+        this.client.on('error', (err) => {
+            console.error('[Redis] Connection error:', err.message);
+        });
     }
 
     async get(key: string): Promise<string | null> {
@@ -17,8 +25,8 @@ export class RedisAdapter implements StorageAdapter {
     }
 
     async set(key: string, value: string, ttlSeconds?: number): Promise<void> {
-        if (ttlSeconds) {
-            await this.client.setex(key, ttlSeconds, value);
+        if (ttlSeconds !== undefined && ttlSeconds > 0) {
+            await this.client.set(key, value, 'EX', ttlSeconds);
         } else {
             await this.client.set(key, value);
         }
@@ -26,5 +34,14 @@ export class RedisAdapter implements StorageAdapter {
 
     async disconnect(): Promise<void> {
         await this.client.quit();
+    }
+
+    async ping(): Promise<boolean> {
+        try {
+            const result = await this.client.ping();
+            return result === 'PONG';
+        } catch {
+            return false;
+        }
     }
 }

@@ -17,4 +17,9 @@ export interface StorageAdapter {
      * Gracefully close the connection (for TCP-based clients)
      */
     disconnect?(): Promise<void>;
+
+    /**
+     * Health check - returns true if connected
+     */
+    ping?(): Promise<boolean>;
 }

@@ -1,12 +1,13 @@
 import { Hono } from "hono";
 import { Ratelimit } from "@upstash/ratelimit";
+import { RateLimiterRedis } from "rate-limiter-flexible";
 import { nanoid } from "nanoid";
-import { createStorageAdapter, UpstashAdapter } from "../src/storage/index.js";
+import { createStorageAdapter, UpstashAdapter, RedisAdapter } from "../src/storage/index.js";
 
 const { adapter: storage, provider } = createStorageAdapter();
 
-// Rate limiting only available with Upstash (requires their Redis client)
-const ratelimit =
+// Upstash rate limiting
+const upstashRatelimit =
   provider === "upstash" && storage instanceof UpstashAdapter
     ? new Ratelimit({
       redis: storage.client,
@@ -14,17 +15,45 @@ const ratelimit =
     })
     : null;
 
+// Standard Redis rate limiting (new)
+const redisRatelimit =
+  provider === "redis" && storage instanceof RedisAdapter
+    ? new RateLimiterRedis({
+      storeClient: storage.client,
+      points: 60,      // 60 requests
+      duration: 60,    // per 60 seconds
+      keyPrefix: 'ratelimit',
+    })
+    : null;
+
 const app = new Hono().basePath("/api");
 
 // Rate limit middleware
 app.use(async (c, next) => {
-  if (!ratelimit) return next(); // Skip if not available (standard Redis)
   const ip = c.req.header("x-forwarded-for")?.split(",")[0] || "anonymous";
-  const { success, remaining } = await ratelimit.limit(ip);
-  c.header("X-RateLimit-Remaining", remaining.toString());
-  if (!success) {
-    return c.json({ error: "Rate limit exceeded" }, 429);
+
+  // Upstash rate limiting
+  if (upstashRatelimit) {
+    const { success, remaining } = await upstashRatelimit.limit(ip);
+    c.header("X-RateLimit-Remaining", remaining.toString());
+    if (!success) {
+      return c.json({ error: "Rate limit exceeded" }, 429);
+    }
   }
+
+  // Standard Redis rate limiting
+  if (redisRatelimit) {
+    try {
+      const res = await redisRatelimit.consume(ip);
+      c.header("X-RateLimit-Remaining", res.remainingPoints.toString());
+    } catch (e) {
+      if (e instanceof Error && 'remainingPoints' in e) {
+        return c.json({ error: "Rate limit exceeded" }, 429);
+      }
+      throw e;
+    }
+  }
+
   return next();
 });
 
