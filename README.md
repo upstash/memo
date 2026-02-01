@@ -110,6 +110,8 @@ UPSTASH_REDIS_REST_TOKEN=your-redis-token
 ```
 REDIS_URL=redis://localhost:6379
 # For TLS: REDIS_URL=rediss://user:password@host:6379
+# For self-signed TLS certificates:
+# REDIS_TLS_INSECURE=true
 ```
 
 Both options include rate limiting (60 requests/minute per IP).

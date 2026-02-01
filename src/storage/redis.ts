@@ -10,9 +10,16 @@ export class RedisAdapter implements StorageAdapter {
     public readonly client: Redis;
 
     constructor(url: string) {
+        // Support self-signed certificates when REDIS_TLS_INSECURE=true
+        const tlsInsecure = process.env.REDIS_TLS_INSECURE === 'true';
+        const usesTls = url.startsWith('rediss://');
+
         this.client = new Redis(url, {
             maxRetriesPerRequest: 3,
             lazyConnect: false,  // Connect immediately but handle errors
+            ...(usesTls && tlsInsecure && {
+                tls: { rejectUnauthorized: false }
+            }),
         });
 
         this.client.on('error', (err) => {

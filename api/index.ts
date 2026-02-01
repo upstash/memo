@@ -15,15 +15,15 @@ const upstashRatelimit =
     })
     : null;
 
-// Standard Redis rate limiting (new)
+// Standard Redis rate limiting
 const redisRatelimit =
   provider === "redis" && storage instanceof RedisAdapter
     ? new RateLimiterRedis({
-      storeClient: storage.client,
-      points: 60,      // 60 requests
-      duration: 60,    // per 60 seconds
-      keyPrefix: 'ratelimit',
-    })
+        storeClient: storage.client,
+        points: 60,      // 60 requests
+        duration: 60,    // per 60 seconds
+        keyPrefix: 'ratelimit',
+      })
     : null;
 
 const app = new Hono().basePath("/api");
@@ -46,8 +46,11 @@ app.use(async (c, next) => {
     try {
       const res = await redisRatelimit.consume(ip);
       c.header("X-RateLimit-Remaining", res.remainingPoints.toString());
-    } catch (e) {
-      if (e instanceof Error && 'remainingPoints' in e) {
+    } catch (e: unknown) {
+      // rate-limiter-flexible throws RateLimiterRes on limit exceeded
+      if (e && typeof e === 'object' && 'remainingPoints' in e) {
+        const res = e as { remainingPoints: number };
+        c.header("X-RateLimit-Remaining", res.remainingPoints.toString());
         return c.json({ error: "Rate limit exceeded" }, 429);
       }
       throw e;
@@ -74,25 +77,36 @@ app.all("/get/:id?", async (c) => {
   if (!id) {
     return c.json({ error: "Missing id parameter" }, 400);
   }
-  const summary = await storage.get(id);
-  if (!summary) {
-    return c.json({ error: "Summary not found" }, 404);
+
+  try {
+    const summary = await storage.get(id);
+    if (!summary) {
+      return c.json({ error: "Summary not found" }, 404);
+    }
+    // Storage adapter normalizes to string
+    return c.json({ summary });
+  } catch (err) {
+    console.error("[Storage] GET error:", err);
+    return c.json({ error: "Storage operation failed" }, 500);
   }
-  // Storage adapter normalizes to string
-  return c.json({ summary });
 });
 
 app.post("/set", async (c) => {
-  const body = await c.req.json();
-  // Accept summary, context, or data field
-  const summary = body.summary || body.context || body.data;
-  if (!summary) {
-    return c.json({ error: "Missing summary/context/data field" }, 400);
+  try {
+    const body = await c.req.json();
+    // Accept summary, context, or data field
+    const summary = body.summary || body.context || body.data;
+    if (!summary) {
+      return c.json({ error: "Missing summary/context/data field" }, 400);
+    }
+    const ttlMins = body.ttlMins || 1440; // 24 hours
+    const id = nanoid();
+    await storage.set(id, summary, ttlMins * 60);
+    return c.json({ id, message: "Data received" });
+  } catch (err) {
+    console.error("[Storage] SET error:", err);
+    return c.json({ error: "Storage operation failed" }, 500);
   }
-  const ttlMins = body.ttlMins || 1440; // 24 hours
-  const id = nanoid();
-  await storage.set(id, summary, ttlMins * 60);
-  return c.json({ id, message: "Data received" });
 });
 
 export default app;
