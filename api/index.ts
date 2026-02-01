@@ -1,28 +1,62 @@
 import { Hono } from "hono";
-import { Redis } from "@upstash/redis";
 import { Ratelimit } from "@upstash/ratelimit";
+import { RateLimiterRedis } from "rate-limiter-flexible";
 import { nanoid } from "nanoid";
+import { createStorageAdapter, UpstashAdapter, RedisAdapter } from "../src/storage/index.js";
 
-const redis = new Redis({
-  url: process.env.UPSTASH_REDIS_REST_URL!,
-  token: process.env.UPSTASH_REDIS_REST_TOKEN!,
-});
+const { adapter: storage, provider } = createStorageAdapter();
 
-const ratelimit = new Ratelimit({
-  redis,
-  limiter: Ratelimit.slidingWindow(60, "1 m"),
-});
+// Upstash rate limiting
+const upstashRatelimit =
+  provider === "upstash" && storage instanceof UpstashAdapter
+    ? new Ratelimit({
+      redis: storage.client,
+      limiter: Ratelimit.slidingWindow(60, "1 m"),
+    })
+    : null;
+
+// Standard Redis rate limiting
+const redisRatelimit =
+  provider === "redis" && storage instanceof RedisAdapter
+    ? new RateLimiterRedis({
+        storeClient: storage.client,
+        points: 60,      // 60 requests
+        duration: 60,    // per 60 seconds
+        keyPrefix: 'ratelimit',
+      })
+    : null;
 
 const app = new Hono().basePath("/api");
 
 // Rate limit middleware
 app.use(async (c, next) => {
   const ip = c.req.header("x-forwarded-for")?.split(",")[0] || "anonymous";
-  const { success, remaining } = await ratelimit.limit(ip);
-  c.header("X-RateLimit-Remaining", remaining.toString());
-  if (!success) {
-    return c.json({ error: "Rate limit exceeded" }, 429);
+
+  // Upstash rate limiting
+  if (upstashRatelimit) {
+    const { success, remaining } = await upstashRatelimit.limit(ip);
+    c.header("X-RateLimit-Remaining", remaining.toString());
+    if (!success) {
+      return c.json({ error: "Rate limit exceeded" }, 429);
+    }
   }
+
+  // Standard Redis rate limiting
+  if (redisRatelimit) {
+    try {
+      const res = await redisRatelimit.consume(ip);
+      c.header("X-RateLimit-Remaining", res.remainingPoints.toString());
+    } catch (e: unknown) {
+      // rate-limiter-flexible throws RateLimiterRes on limit exceeded
+      if (e && typeof e === 'object' && 'remainingPoints' in e) {
+        const res = e as { remainingPoints: number };
+        c.header("X-RateLimit-Remaining", res.remainingPoints.toString());
+        return c.json({ error: "Rate limit exceeded" }, 429);
+      }
+      throw e;
+    }
+  }
+
   return next();
 });
 
@@ -43,26 +77,36 @@ app.all("/get/:id?", async (c) => {
   if (!id) {
     return c.json({ error: "Missing id parameter" }, 400);
   }
-  const summary = await redis.get(id);
-  if (!summary) {
-    return c.json({ error: "Summary not found" }, 404);
+
+  try {
+    const summary = await storage.get(id);
+    if (!summary) {
+      return c.json({ error: "Summary not found" }, 404);
+    }
+    // Storage adapter normalizes to string
+    return c.json({ summary });
+  } catch (err) {
+    console.error("[Storage] GET error:", err);
+    return c.json({ error: "Storage operation failed" }, 500);
   }
-  // Upstash auto-parses JSON, so stringify if we got an object back
-  const summaryStr = typeof summary === "string" ? summary : JSON.stringify(summary);
-  return c.json({ summary: summaryStr });
 });
 
 app.post("/set", async (c) => {
-  const body = await c.req.json();
-  // Accept summary, context, or data field
-  const summary = body.summary || body.context || body.data;
-  if (!summary) {
-    return c.json({ error: "Missing summary/context/data field" }, 400);
+  try {
+    const body = await c.req.json();
+    // Accept summary, context, or data field
+    const summary = body.summary || body.context || body.data;
+    if (!summary) {
+      return c.json({ error: "Missing summary/context/data field" }, 400);
+    }
+    const ttlMins = body.ttlMins || 1440; // 24 hours
+    const id = nanoid();
+    await storage.set(id, summary, ttlMins * 60);
+    return c.json({ id, message: "Data received" });
+  } catch (err) {
+    console.error("[Storage] SET error:", err);
+    return c.json({ error: "Storage operation failed" }, 500);
   }
-  const ttlMins = body.ttlMins || 1440; // 24 hours
-  const id = nanoid();
-  await redis.set(id, summary, { ex: ttlMins * 60 });
-  return c.json({ id, message: "Data received" });
 });
 
 export default app;
